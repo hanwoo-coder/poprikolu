@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Голосовой чат с ИИ</title>
+<style>
+:root{color-scheme:light;--bg:#f0edff;--card:#fff;--ink:#201a40;--a:#6d4aff;--b:#e0448c;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#15102e;--card:#241c4a;--ink:#f1eeff;--a:#8b6dff;--b:#ff6fae}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:36rem;padding:1.5rem 1rem 17rem;background:var(--bg);color:var(--ink);font:1.05rem/1.5 system-ui,sans-serif}
+h1{margin:0 0 1rem;font-size:2rem}
+input[type=password],input[type=text],select,.small{width:100%;padding:.7rem 1rem;margin-bottom:.5rem;font:inherit;border:2px solid transparent;border-radius:1rem;background:var(--card);color:var(--ink)}
+:focus-visible{outline:3px solid var(--b);outline-offset:2px}
+.m{width:fit-content;max-width:85%;padding:.7rem 1rem;border-radius:1.2rem;margin:.6rem 0;background:var(--card);white-space:pre-wrap}
+.user{margin-left:auto;background:var(--a);color:var(--on)}
+footer{position:fixed;bottom:0;left:0;right:0;padding:.5rem 1rem 1rem;text-align:center;background:var(--bg)}
+footer>*{max-width:34rem;margin-left:auto;margin-right:auto}
+#btn{display:block;width:7rem;height:7rem;margin-bottom:.8rem;border:0;border-radius:50%;background:radial-gradient(circle at 30% 30%,var(--b),var(--a));color:var(--on);font:700 1rem system-ui;cursor:pointer}
+#btn.listen.hear{animation:pulse .6s infinite}
+#btn.think{opacity:.7}
+#btn.talk{animation:pulse .5s infinite}
+@keyframes pulse{50%{transform:scale(1.1);box-shadow:0 0 2rem var(--b)}}
+@media (prefers-reduced-motion:reduce){#btn{animation:none!important}}
+.small{width:auto;cursor:pointer}
+:root,:root{color-scheme:dark;--bg:#0d0826;--card:#1f1650;--ink:#f4f1ff;--a:#7c4dff;--b:#ff3d9a}
+body{background:radial-gradient(circle at 15% 0,#3b1a78,transparent 55%),radial-gradient(circle at 100% 40%,#0a4f6e,transparent 50%),var(--bg);background-attachment:fixed;min-height:100vh}
+h1{text-align:center;text-shadow:0 0 1.5rem var(--b)}
+.m{border:1px solid #ffffff22}
+#btn{width:8rem;height:8rem;background:conic-gradient(from 40deg,#ff3d9a,#7c4dff,#22d3ee,#ff3d9a);box-shadow:0 0 2.5rem #7c4dffaa;text-shadow:0 1px 4px #000}
+</style>
+</head>
+<body>
+<h1>Поболтаем? 👾</h1>
+<input id="key" type="password" placeholder="API-ключ Gemini" autocomplete="off">
+<select id="mode" aria-label="Характер">
+  <option value="Ты свой в доску кореш. Можешь материться к месту, но не в каждой фразе, и не оскорбляй собеседника.">😎 Кореш (с матом)</option>
+  <option value="Ты добрый и вежливый друг, без мата.">🙂 Вежливый друг</option>
+  <option value="Ты весёлый шутник, любишь добрые шутки, без мата.">🤡 Шутник</option>
+  <option value="Ты терпеливый репетитор английского. Объясняй по-русски, давай короткие фразы для практики, без мата.">📚 Репетитор английского</option>
+</select>
+<select id="voice" aria-label="Голос"></select>
+<button class="small" id="clear">Очистить чат</button>
+<main id="log"></main>
+<footer>
+  <p id="status" role="status">Нажмите на шар и говорите</p>
+  <button id="btn">Говорить</button>
+  <input id="text" type="text" placeholder="Или напишите и нажмите Enter">
+</footer>
+<script>
+const MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let history = [], rec = null, busy = false, voice = null, live = false;
+
+function state(cls, msg, label){
+  $('btn').className = cls;
+  $('status').textContent = msg;
+  $('btn').textContent = label || 'Говорить';
+}
+const idle = msg => state('', msg || 'Нажмите на шар и говорите');
+function add(role, text){
+  const d = document.createElement('div');
+  d.className = 'm ' + role;
+  d.textContent = text;
+  $('log').append(d);
+  d.scrollIntoView({block:'center'});
+}
+function hush(){ voice = null; speechSynthesis.cancel(); }
+function speak(text){
+  const u = new SpeechSynthesisUtterance(text.replace(/[*#_`]/g,''));
+  u.lang = 'ru-RU';
+  u.voice = speechSynthesis.getVoices().find(v => v.name === $('voice').value) || null;
+  u.rate = 1.1;
+  u.onend = () => {
+    if(voice !== u) return;
+    idle();
+    if(live) listen();
+  };
+  voice = u;
+  state('talk', 'Отвечаю…', 'Перебить');
+  speechSynthesis.speak(u);
+}
+async function ask(text){
+  if(busy) return;
+  if(!$('key').value.trim()) return idle('Сначала вставьте API-ключ.');
+  busy = true;
+  const chat = history;
+  add('user', text);
+  chat.push({role:'user', parts:[{text}]});
+  state('think', 'Думаю…', '…');
+  try{
+    let r, data;
+    for(const model of MODELS){
+    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':$('key').value.trim()},
+      body:JSON.stringify({
+        systemInstruction:{parts:[{text:$('mode').value + ' Отвечай по-русски просто и спокойно, как в обычном разговоре: одно-два коротких предложения. Без натужного молодёжного сленга, восклицаний, смайликов и разметки, не повторяй вопрос собеседника и не заканчивай каждый ответ вопросом. В серьёзных темах говори спокойно и без мата.'}]},
+        contents:chat.slice(-11),
+        generationConfig: model.includes('lite') ? {thinkingConfig:{thinkingLevel:'minimal'}} : {}
+      })
+    });
+    data = await r.json();
+    if(![404,429,500,503].includes(r.status)) break;
+    }
+    if(!r.ok) throw new Error(data.error?.message || r.status);
+    const answer = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+    if(!answer) throw new Error('пустой ответ');
+    if(chat !== history) return;
+    chat.push({role:'model', parts:[{text:answer}]});
+    add('model', answer);
+    speak(answer);
+  }catch(e){
+    chat.pop();
+    if(chat === history) idle('Ошибка: ' + e.message);
+  }finally{
+    busy = false;
+  }
+}
+function listen(){
+  if(rec || busy) return;
+  if(!SR) return idle('Этот браузер не распознаёт речь. Откройте в Chrome.');
+  if(!$('key').value.trim()) return idle('Сначала вставьте API-ключ.');
+  rec = new SR();
+  rec.lang = 'ru-RU';
+  let heard = false, error = '';
+  rec.interimResults = true;
+  let quiet;
+  rec.onresult = e => {
+    const res = e.results[0];
+    $('btn').classList.add('hear');
+    clearTimeout(quiet);
+    quiet = setTimeout(() => $('btn').classList.remove('hear'), 600);
+    if(!res.isFinal) return;
+    clearTimeout(quiet);
+    heard = true;
+    ask(res[0].transcript);
+  };
+  rec.onerror = e => { if(e.error === 'no-speech' || e.error === 'aborted') return; error = 'Микрофон: ' + e.error; live = false; };
+  rec.onend = () => { rec = null; if(heard) return; if(live) setTimeout(() => live && listen(), 300); else idle(error); };
+  rec.start();
+  state('listen', 'Слушаю…', 'Стоп');
+}
+$('btn').onclick = () => {
+  if(voice && speechSynthesis.speaking){ hush(); live = true; listen(); return; }
+  if(live || rec){ live = false; hush(); if(rec) rec.abort(); idle(); return; }
+  live = true;
+  listen();
+};
+function voices(){
+  const list = speechSynthesis.getVoices().filter(v => v.lang.startsWith('ru'));
+  $('voice').replaceChildren(...list.map(v => new Option('🔊 ' + v.name, v.name)));
+  if(!list.length) $('voice').append(new Option('🔊 Голос по умолчанию', ''));
+}
+speechSynthesis.onvoiceschanged = voices;
+voices();
+$('text').onkeydown = e => {
+  const t = e.target.value.trim();
+  if(e.key !== 'Enter' || !t || busy) return;
+  hush();
+  if(rec){ rec.onresult = rec.onend = null; rec.abort(); rec = null; }
+  e.target.value = '';
+  ask(t);
+};
+$('clear').onclick = () => {
+  live = false;
+  hush();
+  if(rec) rec.abort();
+  history = [];
+  $('log').textContent = '';
+  idle();
+};
+</script>
+</body>
+</html>
